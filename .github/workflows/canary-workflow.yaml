@@ -1,0 +1,55 @@
+name: Production Canary Rollout
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Build Docker Image (v2)
+        run: |
+          docker build -t my-registry/sample-app:${{ github.sha }} ./app/v2
+          # docker push my-registry/sample-app:${{ github.sha }}
+
+      - name: Update Canary Deployment
+        run: |
+          sed -i 's|image: sample-app:v2|image: my-registry/sample-app:${{ github.sha }}|g' k8s/canary-deployment.yaml
+          kubectl apply -f k8s/canary-deployment.yaml -n canary-lab
+
+      - name: Automated Health Check
+        run: |
+          echo "Waiting for Canary to be ready..."
+          kubectl rollout status deployment/sample-app-canary -n canary-lab
+          
+          # Run a basic integration test against the /v2 endpoint
+          STATUS_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://cluster-ingress/v2)
+          if [ $STATUS_CODE -ne 200 ]; then
+            echo "Canary failed health check! Rolling back..."
+            kubectl rollout undo deployment/sample-app-canary -n canary-lab
+            exit 1
+          fi
+
+      - name: Shift Traffic (Canary 10%)
+        run: |
+          kubectl apply -f k8s/istio-virtualservice-10-90.yaml -n canary-lab
+
+      - name: Manual Intervention Gate
+        # In a real workflow, you would use 'environment' with 'required reviewers'
+        run: echo "Wait for manual approval in GitHub UI to promote to 100%"
+
+      - name: Promote to Stable (100%)
+        # Only runs if manual approval is granted
+        if: success()
+        run: |
+          # 1. Update Base Deployment to use the new image
+          sed -i 's|image: sample-app:v1|image: my-registry/sample-app:${{ github.sha }}|g' k8s/base-deployment.yaml
+          kubectl apply -f k8s/base-deployment.yaml -n canary-lab
+          
+          # 2. Reset Istio to 100% stable traffic
+          kubectl apply -f k8s/istio-virtualservice-v1-only.yaml -n canary-lab

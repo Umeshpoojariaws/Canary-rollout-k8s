@@ -1,0 +1,33 @@
+apiVersion: networking.istio.io/v1alpha3
+kind: VirtualService
+metadata:
+  name: sample-app-routing
+spec:
+  hosts:
+  - "*"
+  gateways:
+  - sample-app-gateway
+  http:
+  - match:
+    - uri:
+        prefix: /v1
+    route:
+    - destination:
+        host: sample-app
+        subset: v1
+  - match:
+    - uri:
+        prefix: /v2
+    route:
+    - destination:
+        host: sample-app
+        subset: v2
+  - route:
+    - destination:
+        host: sample-app
+        subset: v1
+      weight: 50
+    - destination:
+        host: sample-app
+        subset: v2
+      weight: 50
